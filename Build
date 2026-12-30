@@ -1,0 +1,128 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/test/cam
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          rootProject.name = 'camtest'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'test.cam'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'test.cam'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="CamTest">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/test/cam/MainActivity.java <<'EOF'
+          package test.cam;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.hardware.camera2.*;
+          import android.hardware.camera2.params.StreamConfigurationMap;
+          import android.media.MediaRecorder;
+          import android.os.Bundle;
+          import android.util.Size;
+          import android.widget.*;
+          import java.util.Arrays;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  final String report = buildReport();
+                  Button copy = new Button(this);
+                  copy.setText("Копировать отчёт");
+                  copy.setOnClickListener(v -> {
+                      ClipboardManager cb = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                      cb.setPrimaryClip(ClipData.newPlainText("cam", report));
+                  });
+                  TextView text = new TextView(this);
+                  text.setText(report);
+                  text.setTextIsSelectable(true);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(30, 30, 30, 30);
+                  box.addView(copy);
+                  box.addView(text);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  setContentView(scroll);
+              }
+
+              private String buildReport() {
+                  CameraManager m = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  StringBuilder s = new StringBuilder();
+                  try {
+                      s.append("Public IDs: ").append(Arrays.toString(m.getCameraIdList())).append("\n");
+                  } catch (Exception e) {
+                      s.append(e).append("\n");
+                  }
+                  for (int i = 0; i < 100; i++) {
+                      try {
+                          CameraCharacteristics c = m.getCameraCharacteristics(String.valueOf(i));
+                          s.append("\n== ID ").append(i).append(" ==\n");
+                          s.append("facing: ").append(c.get(CameraCharacteristics.LENS_FACING)).append("\n");
+                          s.append("focal: ").append(Arrays.toString(c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS))).append("\n");
+                          s.append("physical: ").append(c.getPhysicalCameraIds()).append("\n");
+                          s.append("zoom: ").append(c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)).append("\n");
+                          s.append("fps: ").append(Arrays.toString(c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))).append("\n");
+                          StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                          addSize(s, map, new Size(3840, 2160));
+                          addSize(s, map, new Size(1920, 1080));
+                      } catch (Exception e) {
+                          // no camera with this id
+                      }
+                  }
+                  return s.toString();
+              }
+
+              private void addSize(StringBuilder s, StreamConfigurationMap map, Size size) {
+                  try {
+                      long ns = map.getOutputMinFrameDuration(MediaRecorder.class, size);
+                      s.append(size).append(" max fps: ").append(ns > 0 ? Math.round(1e9 / ns) : 0).append("\n");
+                  } catch (Exception e) {
+                      s.append(size).append(": нет\n");
+                  }
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CamTest
+          path: app/build/outputs/apk/debug/app-debug.apk
